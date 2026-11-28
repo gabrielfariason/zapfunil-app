@@ -2999,9 +2999,11 @@
         const add = { items: out.items, funnels: out.funnels };
         const nf = out.funnels.length - DB.funnels.length;
         const ni = out.items.length - DB.items.length;
+        const nr = out.remarketing.length - DB.remarketing.length;
+        if (nr) add.remarketing = out.remarketing; // regras de remarketing novas (as que já existem ficam intactas)
         await ZF.save(add);
         await reload();
-        toast(nf + ni ? 'Adicionado: ' + nf + ' funil(s) e ' + ni + ' mensagem(ns) — nada foi apagado ✅' : 'Esses itens já estavam aqui — nada mudou');
+        toast(nf + ni + nr ? 'Adicionado: ' + nf + ' funil(s), ' + ni + ' mensagem(ns)' + (nr ? ', ' + nr + ' remarketing(s)' : '') + ' — nada foi apagado ✅' : 'Esses itens já estavam aqui — nada mudou');
         renderSettings();
         return;
       }
