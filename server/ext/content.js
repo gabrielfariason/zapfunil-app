@@ -52,7 +52,7 @@
     return new Promise((resolve, reject) => {
       const id = TAB_TOKEN + '-' + ++reqSeq;
       // prazos: enfeites (digitando/gravando) desistem rápido; envio de mídia grande pode demorar mais
-      const timeoutMs = method === 'ready' ? 10 * 60 * 1000 : /^(typing|recording|paused)$/.test(method) ? 15 * 1000 : method === 'sendFile' ? 300 * 1000 : method === 'sendText' ? 120 * 1000 : 180 * 1000;
+      const timeoutMs = method === 'ready' ? 10 * 60 * 1000 : /^(typing|recording|paused)$/.test(method) ? 15 * 1000 : method === 'sendFile' ? 16 * 60 * 1000 : method === 'sendText' ? 120 * 1000 : 180 * 1000;
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error('Tempo esgotado em ' + method));

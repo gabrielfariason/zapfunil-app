@@ -238,6 +238,29 @@
   }
 
   // promessa com prazo (algumas chamadas do WhatsApp às vezes nunca respondem)
+  function approxBytes(dataUrl) {
+    const s = String(dataUrl || ''); const i = s.indexOf(',');
+    return Math.round((s.length - i - 1) * 0.75);
+  }
+  // espera o upload da mídia: termina quando o WhatsApp marca RESOLVED/enviado; erro de upload vira falha (funil mostra e dá pra reenviar)
+  async function waitUpload(id, bytes) {
+    if (!id || !(WPP.whatsapp && WPP.whatsapp.MsgStore)) return;
+    const MB = bytes / 1048576;
+    const limit = Math.min(15 * 60, 120 + Math.ceil(MB * 15)) * 1000; // 34 MB ≈ 10 min, 60 MB ≈ 15 min
+    const t0 = Date.now();
+    let msg = null;
+    while (Date.now() - t0 < limit) {
+      try { msg = (WPP.whatsapp.MsgStore.get(id)) || msg; } catch (e) {}
+      if (msg) {
+        const st = String((msg.mediaData && msg.mediaData.mediaStage) || '');
+        if ((msg.ack || 0) >= 1 || st === 'RESOLVED' || st === 'SENDING') return;
+        if (/ERROR|FAIL|ABORT|CANCEL/i.test(st)) throw new Error('upload da mídia falhou (' + st + ')');
+      } else if (Date.now() - t0 > 10000) return; // não achou a mensagem (versão diferente do WhatsApp): não trava o funil
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    // passou do limite: a mensagem continua na fila do WhatsApp (ele mesmo tenta de novo); não reenviamos pra não duplicar
+    throw new Error('upload lento: mídia ainda subindo após ' + Math.round(limit / 60000) + ' min — ficou na fila do WhatsApp');
+  }
   function withTimeout(p, ms, what) {
     let t;
     return Promise.race([Promise.resolve(p), new Promise((_, rej) => (t = setTimeout(() => rej(new Error('Tempo esgotado: ' + what)), ms)))]).finally(() => clearTimeout(t));
@@ -373,7 +396,11 @@
         dataUrl = await pttSafe(dataUrl);
       }
       const r = await WPP.chat.sendFileMessage(chatId, cleanDataUrl(dataUrl), o);
-      return { id: wid(r && r.id) };
+      const id = wid(r && r.id);
+      // vídeo/imagem/documento: só segue o funil quando o upload terminar de verdade
+      // (antes seguia na hora e, se o servidor de mídia do WhatsApp engasgasse, tudo ficava na fila com relógio)
+      if (!(o.type === 'audio' && o.isPtt)) await waitUpload(id, approxBytes(dataUrl));
+      return { id };
     },
     // grupos em que você está (para agendar/disparar)
     async listGroups() {
