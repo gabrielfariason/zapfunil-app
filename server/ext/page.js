@@ -243,23 +243,43 @@
     return Math.round((s.length - i - 1) * 0.75);
   }
   // espera o upload da mídia: termina quando o WhatsApp marca RESOLVED/enviado; erro de upload vira falha (funil mostra e dá pra reenviar)
+  // ORDEM: o funil só manda a próxima mensagem depois que a mídia subiu de verdade.
+  // Se o upload engasgar (servidor de mídia do WhatsApp pendurado), cancela e sobe de novo na hora
+  // (mesma mensagem, mesma posição; nada é duplicado) em vez de esperar os vários minutos do WhatsApp.
   async function waitUpload(id, bytes) {
     if (!id || !(WPP.whatsapp && WPP.whatsapp.MsgStore)) return;
-    const limit = 60 * 1000; // no máximo 1 min segurando o funil
-    const t0 = Date.now();
+    const MB = bytes / 1048576;
+    const attemptMs = (40 + Math.ceil(MB)) * 1000; // 34 MB → 74s, 60 MB → 100s por tentativa (em internet normal sobe em segundos)
+    const TRIES = 4;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const stageOf = (m) => String((m && m.mediaData && m.mediaData.mediaStage) || '');
+    const done = (m) => (m.ack || 0) >= 1 || stageOf(m) === 'RESOLVED' || stageOf(m) === 'SENDING';
     let msg = null;
-    while (Date.now() - t0 < limit) {
-      try { msg = (WPP.whatsapp.MsgStore.get(id)) || msg; } catch (e) {}
-      if (msg) {
-        const st = String((msg.mediaData && msg.mediaData.mediaStage) || '');
-        if ((msg.ack || 0) >= 1 || st === 'RESOLVED' || st === 'SENDING') return;
-        if (/ERROR|FAIL|ABORT|CANCEL/i.test(st)) throw new Error('upload da mídia falhou (' + st + ')');
-      } else if (Date.now() - t0 > 10000) return; // não achou a mensagem (versão diferente do WhatsApp): não trava o funil
-      await new Promise((r) => setTimeout(r, 1500));
+    const t0 = Date.now();
+    while (!msg) {
+      try { msg = WPP.whatsapp.MsgStore.get(id) || null; } catch (e) {}
+      if (msg) break;
+      if (Date.now() - t0 > 10000) return; // não achou a mensagem (versão diferente do WhatsApp): não trava o funil
+      await sleep(500);
     }
-    // passou de 1 min: segue o funil. A mídia continua na fila do WhatsApp (ele mesmo tenta de novo e entrega na ordem);
-    // não reenviamos pra não duplicar
-    return 'slow';
+    for (let attempt = 1; attempt <= TRIES; attempt++) {
+      const ta = Date.now();
+      while (Date.now() - ta < attemptMs) {
+        if (done(msg)) return;
+        const st = stageOf(msg);
+        if (/ERROR|FAIL|NEED_UPLOAD/i.test(st)) break; // falhou: tenta de novo já
+        await sleep(1000);
+      }
+      if (done(msg)) return;
+      if (attempt === TRIES) break;
+      try {
+        if (stageOf(msg) !== 'NEED_UPLOAD' && msg.cancelUpload) msg.cancelUpload();
+        for (let i = 0; i < 20 && stageOf(msg) !== 'NEED_UPLOAD'; i++) await sleep(250);
+        if (stageOf(msg) === 'NEED_UPLOAD' && msg.resumeUpload) msg.resumeUpload();
+      } catch (e) {}
+      await sleep(1000);
+    }
+    throw new Error('o vídeo/imagem não subiu (servidor do WhatsApp instável) — funil parado aqui pra não sair fora de ordem; reenvie pelo ▶ daqui');
   }
   function withTimeout(p, ms, what) {
     let t;
@@ -399,8 +419,8 @@
       const id = wid(r && r.id);
       // vídeo/imagem/documento: só segue o funil quando o upload terminar de verdade
       // (antes seguia na hora e, se o servidor de mídia do WhatsApp engasgasse, tudo ficava na fila com relógio)
-      const up = (o.type === 'audio' && o.isPtt) ? null : await waitUpload(id, approxBytes(dataUrl));
-      return up === 'slow' ? { id, slow: true } : { id };
+      if (!(o.type === 'audio' && o.isPtt)) await waitUpload(id, approxBytes(dataUrl));
+      return { id };
     },
     // grupos em que você está (para agendar/disparar)
     async listGroups() {
