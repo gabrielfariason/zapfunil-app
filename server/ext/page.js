@@ -245,8 +245,7 @@
   // espera o upload da mídia: termina quando o WhatsApp marca RESOLVED/enviado; erro de upload vira falha (funil mostra e dá pra reenviar)
   async function waitUpload(id, bytes) {
     if (!id || !(WPP.whatsapp && WPP.whatsapp.MsgStore)) return;
-    const MB = bytes / 1048576;
-    const limit = Math.min(15 * 60, 120 + Math.ceil(MB * 15)) * 1000; // 34 MB ≈ 10 min, 60 MB ≈ 15 min
+    const limit = 60 * 1000; // no máximo 1 min segurando o funil
     const t0 = Date.now();
     let msg = null;
     while (Date.now() - t0 < limit) {
@@ -258,8 +257,9 @@
       } else if (Date.now() - t0 > 10000) return; // não achou a mensagem (versão diferente do WhatsApp): não trava o funil
       await new Promise((r) => setTimeout(r, 1500));
     }
-    // passou do limite: a mensagem continua na fila do WhatsApp (ele mesmo tenta de novo); não reenviamos pra não duplicar
-    throw new Error('upload lento: mídia ainda subindo após ' + Math.round(limit / 60000) + ' min — ficou na fila do WhatsApp');
+    // passou de 1 min: segue o funil. A mídia continua na fila do WhatsApp (ele mesmo tenta de novo e entrega na ordem);
+    // não reenviamos pra não duplicar
+    return 'slow';
   }
   function withTimeout(p, ms, what) {
     let t;
@@ -399,8 +399,8 @@
       const id = wid(r && r.id);
       // vídeo/imagem/documento: só segue o funil quando o upload terminar de verdade
       // (antes seguia na hora e, se o servidor de mídia do WhatsApp engasgasse, tudo ficava na fila com relógio)
-      if (!(o.type === 'audio' && o.isPtt)) await waitUpload(id, approxBytes(dataUrl));
-      return { id };
+      const up = (o.type === 'audio' && o.isPtt) ? null : await waitUpload(id, approxBytes(dataUrl));
+      return up === 'slow' ? { id, slow: true } : { id };
     },
     // grupos em que você está (para agendar/disparar)
     async listGroups() {
