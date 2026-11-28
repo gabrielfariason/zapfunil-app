@@ -85,6 +85,158 @@
     return ids;
   }
 
+  // ---------------------------------------------------------------- ÁUDIO PTT compatível com o celular
+  // O WhatsApp do celular só toca "áudio gravado" em Ogg/Opus leve (mono, ~16–32 kbps, páginas pequenas), igual ao que
+  // o próprio app grava. MP3 ou Opus de alta taxa chegam como "não foi possível reproduzir". Reencoda no navegador (WebCodecs).
+  const pttCache = new Map();
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function bytesToB64(u8) {
+    let s = '';
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  function opusInfo(u8) {
+    // taxa média aproximada: bytes / duração (lida da última granule do Ogg)
+    const txt = new TextDecoder('latin1').decode(u8.subarray(0, 120));
+    if (!txt.startsWith('OggS') || txt.indexOf('OpusHead') < 0) return null;
+    let last = -1;
+    for (let p = u8.length - 27; p >= 0 && p > u8.length - 70000; p--) {
+      if (u8[p] === 0x4f && u8[p + 1] === 0x67 && u8[p + 2] === 0x67 && u8[p + 3] === 0x53) { last = p; break; }
+    }
+    if (last < 0) return null;
+    const dv = new DataView(u8.buffer, u8.byteOffset);
+    const gran = dv.getUint32(last + 6, true) + dv.getUint32(last + 10, true) * 4294967296;
+    const secs = gran / 48000;
+    let maxPage = 0;
+    for (let p = 0; p < u8.length - 27; ) {
+      if (u8[p] === 0x4f && u8[p + 1] === 0x67 && u8[p + 2] === 0x67 && u8[p + 3] === 0x53) {
+        const n = u8[p + 26];
+        let len = 0;
+        for (let k = 0; k < n; k++) len += u8[p + 27 + k];
+        maxPage = Math.max(maxPage, len);
+        p += 27 + n + len;
+      } else p++;
+    }
+    return { kbps: secs > 0 ? (u8.length * 8) / 1000 / secs : 999, maxPage };
+  }
+  const OGG_CRC = (() => {
+    const t = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let r = i << 24;
+      for (let k = 0; k < 8; k++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1;
+      t[i] = r >>> 0;
+    }
+    return t;
+  })();
+  function oggPage(packets, granule, serial, seq, flags) {
+    const lace = [];
+    for (const pk of packets) {
+      let n = pk.length;
+      while (n >= 255) { lace.push(255); n -= 255; }
+      lace.push(n);
+    }
+    const body = packets.reduce((a, p) => a + p.length, 0);
+    const page = new Uint8Array(27 + lace.length + body);
+    const dv = new DataView(page.buffer);
+    page.set([0x4f, 0x67, 0x67, 0x53, 0, flags]);
+    dv.setUint32(6, granule % 4294967296, true);
+    dv.setUint32(10, Math.floor(granule / 4294967296), true);
+    dv.setUint32(14, serial, true);
+    dv.setUint32(18, seq, true);
+    page[26] = lace.length;
+    page.set(lace, 27);
+    let off = 27 + lace.length;
+    for (const pk of packets) { page.set(pk, off); off += pk.length; }
+    let crc = 0;
+    for (let i = 0; i < page.length; i++) crc = ((crc << 8) ^ OGG_CRC[((crc >>> 24) ^ page[i]) & 0xff]) >>> 0;
+    dv.setUint32(22, crc, true);
+    return page;
+  }
+  async function encodeOpusOgg(bytes) {
+    if (typeof AudioEncoder === 'undefined') throw new Error('sem WebCodecs');
+    const ctx0 = new OfflineAudioContext(1, 48000, 48000);
+    const decoded = await ctx0.decodeAudioData(bytes.slice().buffer);
+    // mono 48 kHz
+    const len = Math.ceil(decoded.duration * 48000);
+    const off = new OfflineAudioContext(1, len, 48000);
+    const src = off.createBufferSource();
+    src.buffer = decoded;
+    src.connect(off.destination);
+    src.start();
+    const pcm = (await off.startRendering()).getChannelData(0);
+    const packets = [];
+    let err = null;
+    const enc = new AudioEncoder({ output: (chunk) => { const b = new Uint8Array(chunk.byteLength); chunk.copyTo(b); packets.push(b); }, error: (e) => (err = e) });
+    const base = { codec: 'opus', sampleRate: 48000, numberOfChannels: 1, bitrate: 32000 };
+    try {
+      enc.configure(Object.assign({}, base, { opus: { application: 'voip', frameDuration: 20000, complexity: 10 } }));
+    } catch (e) {
+      enc.configure(base);
+    }
+    const STEP = 4800;
+    for (let i = 0; i < pcm.length; i += STEP) {
+      const part = pcm.subarray(i, Math.min(pcm.length, i + STEP));
+      enc.encode(new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: part.length, numberOfChannels: 1, timestamp: Math.round((i / 48000) * 1e6), data: part }));
+    }
+    await enc.flush();
+    enc.close();
+    if (err) throw err;
+    if (!packets.length) throw new Error('nada codificado');
+    const serial = (Math.random() * 4294967295) >>> 0;
+    const PRESKIP = 312;
+    const head = new Uint8Array(19);
+    head.set([0x4f, 0x70, 0x75, 0x73, 0x48, 0x65, 0x61, 0x64, 1, 1]);
+    new DataView(head.buffer).setUint16(10, PRESKIP, true);
+    new DataView(head.buffer).setUint32(12, 48000, true);
+    const vendor = new TextEncoder().encode('ZapFunil');
+    const tags = new Uint8Array(8 + 4 + vendor.length + 4);
+    tags.set(new TextEncoder().encode('OpusTags'));
+    new DataView(tags.buffer).setUint32(8, vendor.length, true);
+    tags.set(vendor, 12);
+    const pages = [oggPage([head], 0, serial, 0, 0x02), oggPage([tags], 0, serial, 1, 0)];
+    let seq = 2;
+    let gran = PRESKIP;
+    const PER = 25; // 25 × 20 ms = 0,5 s por página (páginas pequenas, como o app)
+    for (let i = 0; i < packets.length; i += PER) {
+      const grp = packets.slice(i, i + PER);
+      gran += grp.length * 960;
+      const last = i + PER >= packets.length;
+      pages.push(oggPage(grp, last ? Math.min(gran, PRESKIP + pcm.length) : gran, serial, seq++, last ? 0x04 : 0));
+    }
+    const total = pages.reduce((a, p) => a + p.length, 0);
+    const out = new Uint8Array(total);
+    let o2 = 0;
+    for (const p of pages) { out.set(p, o2); o2 += p.length; }
+    return out;
+  }
+  async function pttSafe(dataUrl) {
+    try {
+      const m = /^data:([^,]*?)(;base64)?,(.*)$/s.exec(dataUrl || '');
+      if (!m || !m[2]) return dataUrl;
+      const mime = m[1].toLowerCase();
+      const bytes = b64ToBytes(m[3]);
+      if (/ogg|opus/.test(mime)) {
+        const inf = opusInfo(bytes);
+        if (inf && inf.kbps <= 40 && inf.maxPage <= 9000) return dataUrl; // já está no formato do app
+      }
+      const key = bytes.length + ':' + m[3].slice(0, 64) + m[3].slice(-64);
+      if (pttCache.has(key)) return pttCache.get(key);
+      const ogg = await withTimeout(encodeOpusOgg(bytes), 60000, 'converter áudio');
+      const url = 'data:audio/ogg; codecs=opus;base64,' + bytesToB64(ogg);
+      if (pttCache.size > 30) pttCache.clear();
+      pttCache.set(key, url);
+      return url;
+    } catch (e) {
+      console.warn('[ZapFunil] áudio: não converti, envio como está', e);
+      return dataUrl;
+    }
+  }
+
   // promessa com prazo (algumas chamadas do WhatsApp às vezes nunca respondem)
   function withTimeout(p, ms, what) {
     let t;
@@ -215,7 +367,11 @@
       delete o.mentionAll;
       delete o.mentionIds;
       if (ml) o.mentionedList = ml;
-      if (o.type === 'audio' && o.isPtt) o.waveform = true;
+      if (o.type === 'audio' && o.isPtt) {
+        o.waveform = true;
+        // áudio "gravado na hora" precisa ser Opus leve igual ao do celular; MP3 ou Opus pesado não toca no celular de quem recebe
+        dataUrl = await pttSafe(dataUrl);
+      }
       const r = await WPP.chat.sendFileMessage(chatId, cleanDataUrl(dataUrl), o);
       return { id: wid(r && r.id) };
     },

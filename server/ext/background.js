@@ -462,7 +462,13 @@ async function seedFunnelStages() {
     n++;
     return Object.assign({}, f, { stage: s });
   });
-  if (n) await chrome.storage.local.set({ funnels });
+  if (n) {
+    // relê na hora de gravar (algo pode ter mudado nesse meio-tempo, ex.: importação) e só aplica as etiquetas por id
+    const map = {};
+    funnels.forEach((f) => { if (f.stage) map[f.id] = f.stage; });
+    const cur = (await chrome.storage.local.get('funnels')).funnels || [];
+    await chrome.storage.local.set({ funnels: cur.map((f) => (f.stage === undefined && map[f.id] ? Object.assign({}, f, { stage: map[f.id] }) : f)) });
+  }
   await chrome.storage.local.set({ zfStagesSeeded: Date.now() });
 }
 setTimeout(() => seedFunnelStages().catch(() => {}), 6000);
