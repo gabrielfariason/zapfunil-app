@@ -104,6 +104,7 @@
       if (k === 'items' || k === 'funnels' || k === 'remarketing') rerender = true;
       if (k === 'campaigns' && typeof renderCampBox === 'function') setTimeout(() => { try { renderCampBox(); } catch (e) {} }, 0);
       if ((k === 'items' || k === 'funnels') && typeof ensureBar === 'function') setTimeout(ensureBar, 0);
+      if ((k === 'leads' || k === 'history') && typeof updateNext === 'function') setTimeout(() => { nextSig = ''; updateNext(); }, 0);
     }
     if (rerender) renderList();
   });
@@ -519,6 +520,7 @@
       const stages = [funnel.stage, run.branchStage].filter(Boolean);
       for (const stg of stages) await applyStage(chatId, stg, ctx, funnel.name).catch((e) => console.warn('[ZapFunil] etiqueta', e));
     }
+    if (ok && !isRmkt && !/@g\.us$/.test(chatId) && seqPos(funnel.id)) noteLastSeq(chatId, funnel.id).catch(() => {});
     if (ok && !isRmkt) rmktEnqueue(chatId, funnelKey(funnel), ctx).catch((e) => console.warn('[ZapFunil] rmkt', e));
     // o funil/mensagem enviado pelo caminho "se responder / se não responder" também dispara o remarketing dele
     if (ok && !isRmkt && run.branchKey) rmktEnqueue(chatId, run.branchKey, ctx).catch((e) => console.warn('[ZapFunil] rmkt', e));
@@ -1031,6 +1033,67 @@
 
   // ---------------------------------------------------------------- JORNADA / ETIQUETAS
   // leads: { chatId: { name, stages: { jornada(:etapa p/ multi): { stage, since } }, path: [{ s, t }], lastOut, lastIn, lastFunnel, updatedAt } }
+  // ---- próxima etapa sugerida: NOVA 1→2→3→4 · APEX 1→2→3→4→link · Afiliado 1→2→3→4
+  const SEQS = [
+    [/^nova\s*1\b/, /^nova\s*2\b/, /^nova\s*3\b/, /^nova\s*4\b/],
+    [/^1\s*apex\b/, /^2\s*apex\b/, /^3\s*apex\b/, /^4\s*apex\b/, /^apex\s*link\b/],
+    [/^afiliado\s*1\b/, /^afiliado\s*2\b/, /^afiliado\s*3\b/, /^afiliado\s*4\b/]
+  ];
+  function seqLists() {
+    const fs = (DB && DB.funnels) || [];
+    return SEQS.map((seq) => seq.map((re) => {
+      const f = fs.find((x) => re.test(ZF.normalizeText(x.name || '')));
+      return f ? f.id : null;
+    }));
+  }
+  // [lista, índice] do funil numa sequência, ou null
+  function seqPos(funnelId) {
+    if (!funnelId) return null;
+    for (const l of seqLists()) {
+      const i = l.indexOf(funnelId);
+      if (i >= 0) return [l, i];
+    }
+    return null;
+  }
+  const numOf = (id) => String(id || '').replace(/@.*/, '');
+  async function noteLastSeq(chatId, funnelId) {
+    await mutate('leads', (L) => {
+      const l = Object.assign({ stages: {}, path: [] }, L[chatId] || {});
+      l.lastSeq = { id: funnelId, t: Date.now() };
+      l.updatedAt = Date.now();
+      L[chatId] = l;
+      return L;
+    });
+  }
+  // o próximo funil para esta conversa (ou null)
+  function nextFunnelFor(chatId) {
+    if (!DB || !chatId || /@g\.us$/.test(chatId)) return null;
+    const L = DB.leads || {};
+    const lk = L[chatId] ? chatId : Object.keys(L).find((k) => numOf(k) === numOf(chatId));
+    const lead = lk ? L[lk] : null;
+    if (lead && Object.keys(lead.stages || {}).some((k) => k.startsWith('alunos'))) return null; // já é aluno
+    let last = lead && lead.lastSeq ? lead.lastSeq : null;
+    // sem registro novo: procura no histórico de envios o último funil da sequência mandado para essa pessoa
+    const n = numOf(chatId);
+    for (const h of DB.history || []) {
+      if (!h.ok || numOf(h.chatId) !== n) continue;
+      const f = DB.funnels.find((x) => x.name === h.what);
+      if (!f || !seqPos(f.id)) continue;
+      if (!last || (h.t || 0) > (last.t || 0)) last = { id: f.id, t: h.t };
+      break;
+    }
+    if (!last) return null;
+    const pos = seqPos(last.id);
+    if (!pos) return null;
+    const [list, i] = pos;
+    for (let k = i + 1; k < list.length; k++) {
+      if (!list[k]) continue;
+      const f = DB.funnels.find((x) => x.id === list[k]);
+      if (f) return f;
+    }
+    return null;
+  }
+
   async function applyStage(chatId, stage, ctx, why) {
     if (!stage) return;
     const plan = ZF.stagePlan(DB.settings, stage);
@@ -1927,6 +1990,7 @@
       } }, [t]))));
     } }, [barFilter === 'all' ? '☰' : (BAR_FILTERS.find((x) => x[0] === barFilter) || ['', '☰'])[1].split(' ')[0]]);
     bar.appendChild(menuBtn);
+    bar.appendChild(el('span', { class: 'zf-bar-next', id: 'zf-bar-next' }));
     bar.appendChild(scroller);
     bar.appendChild(el('button', { class: 'zf-bar-hide', title: 'Esconder barra (reabre pelo ⚡ no canto)', onclick: () => {
       barHidden = true;
@@ -1949,6 +2013,43 @@
     if (cur) cur.remove();
     barSig = sig;
     footer.after(buildBar());
+    nextSig = '';
+    updateNext();
+  }
+  // chip "⏭️ Próximo" no começo da barra, conforme a conversa aberta
+  let nextSig = '';
+  let nextBusy = false;
+  async function updateNext() {
+    const slot = document.getElementById('zf-bar-next');
+    if (!slot || nextBusy || !waReady) return;
+    nextBusy = true;
+    try {
+      const chat = await call('activeChat').catch(() => null);
+      const nx = chat && !chat.isGroup ? nextFunnelFor(chat.id) : null;
+      const sig = (chat ? chat.id : '') + '|' + (nx ? nx.id + nx.name : '');
+      if (sig === nextSig && slot.isConnected) return;
+      nextSig = sig;
+      slot.innerHTML = '';
+      if (!nx) return;
+      const r = allEntries().find((x) => x.kind === 'funnel' && x.obj.id === nx.id);
+      if (!r) return;
+      slot.appendChild(el('button', { class: 'zf-chip zf-chip-next', title: 'Próxima etapa para esta conversa — clique para enviar', onclick: () => confirmAndSend(r) }, [
+        el('span', { class: 'zf-chip-ic', text: '⏭️' }),
+        el('span', { text: 'Próximo: ' + nx.name })
+      ]));
+    } finally {
+      nextBusy = false;
+    }
+  }
+  // troca de conversa: confere de novo (título do cabeçalho mudou)
+  let nextHead = '';
+  function checkNextHead() {
+    const h = document.querySelector('#main header');
+    const t = h ? h.textContent.slice(0, 120) : '';
+    if (t !== nextHead) {
+      nextHead = t;
+      updateNext();
+    }
   }
   let barTimer = null;
   new MutationObserver(() => {
@@ -1956,6 +2057,7 @@
     barTimer = setTimeout(() => {
       barTimer = null;
       ensureBar();
+      checkNextHead();
       positionFab();
     }, 150);
   }).observe(document.body, { childList: true, subtree: true });
@@ -2280,7 +2382,8 @@
   async function publishChat(chatId) {
     const msgs = await call('chatMessages', chatId, 50);
     const name = await call('contactName', chatId).catch(() => '');
-    await bg({ type: 'remote:chat', chatId, data: { name, msgs, at: Date.now() } });
+    const nx = nextFunnelFor(chatId);
+    await bg({ type: 'remote:chat', chatId, data: { name, msgs, at: Date.now(), next: nx ? { id: nx.id, name: nx.name } : null } });
   }
   function chatChanged(chatId) {
     const exp = watched.get(chatId);

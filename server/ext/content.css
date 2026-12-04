@@ -190,3 +190,9 @@
 .zf-pop-opt { text-align: left; border: none; background: transparent; color: var(--zf-ink) !important; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-size: 13px !important; }
 .zf-pop-opt:hover { background: var(--zf-bg2); }
 .zf-pop-opt.zf-on { background: var(--zf-acc-soft); font-weight: 600; }
+/* próxima etapa sugerida (começo da barra) */
+.zf-bar-next { display: flex; align-items: center; flex: none; }
+.zf-bar-next:empty { display: none; }
+.zf-chip-next { border-color: rgba(37, 211, 102, .7) !important; background: rgba(37, 211, 102, .16) !important; color: #25d366 !important; font-weight: 700; margin-right: 6px; max-width: 300px; animation: zfNextIn .35s ease; }
+.zf-chip-next:hover { background: rgba(37, 211, 102, .26) !important; }
+@keyframes zfNextIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }

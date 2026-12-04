@@ -283,22 +283,43 @@ function waitDownload(id) {
     chrome.downloads.search({ id }).then((r) => { if (r[0] && r[0].state === 'complete') done(true); }).catch(() => {});
   });
 }
+function bkHash(str) {
+  let h1 = 0x811c9dc5, h2 = 0x01000193;
+  for (let i = 0; i < str.length; i++) { const c = str.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519); }
+  return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36) + str.length.toString(36);
+}
 async function autoBackup(force) {
   if (bkBusy) return { ok: false, error: 'já está fazendo um backup' };
-  const d = await chrome.storage.local.get(['settings', 'hostKind', 'autoBackupLast', 'autoBackupIds']);
+  const d = await chrome.storage.local.get(['settings', 'hostKind', 'autoBackupLast', 'autoBackupIds', 'autoBackupSig', 'autoBackupMediaSig', 'autoBackupFailAt']);
   if (d.hostKind === 'server') return { ok: false, error: 'o servidor 24h não faz backup local' };
   const cfg = Object.assign({}, BK_DEF, (d.settings && d.settings.autoBackup) || {});
   if (!force) {
     if (!cfg.enabled) return { ok: false, skipped: true };
     if (Date.now() - (d.autoBackupLast || 0) < Math.max(1, Number(cfg.everyDays) || 7) * 86400000) return { ok: false, skipped: true };
+    // falhou há pouco: no máximo 1 tentativa por dia (antes tentava de hora em hora e o download aparecia toda hora)
+    if (Date.now() - (d.autoBackupFailAt || 0) < 86400000) return { ok: false, skipped: true };
+  }
+  // só faz backup se algo mudou desde o último; mídia só vai junto se mudou alguma mídia
+  const light = await chrome.storage.local.get(BK_KEYS);
+  const sigData = Object.assign({}, light);
+  delete sigData.stats; // contadores do relatório mudam a cada envio: não contam como "mudou algo"
+  const sig = bkHash(JSON.stringify(sigData));
+  const mediaSig = bkHash(JSON.stringify((light.items || []).filter((i) => i && (i.hasMedia || i.data)).map((i) => [i.id, i.mediaKb || (i.data || '').length])));
+  let withMedia = !!cfg.includeMedia;
+  if (!force) {
+    if (sig === d.autoBackupSig) {
+      await chrome.storage.local.set({ autoBackupLast: Date.now() }); // nada mudou: confere de novo só no próximo ciclo
+      return { ok: false, skipped: true, unchanged: true };
+    }
+    if (mediaSig === d.autoBackupMediaSig) withMedia = false; // mídias iguais às do último backup completo: backup leve
   }
   bkBusy = true;
   const id = Date.now().toString(36);
   try {
-    const data = await chrome.storage.local.get(BK_KEYS);
+    const data = light;
     data.items = await ZF.fullItems(data.items || []); // backup no formato de sempre (mídia dentro do item)
     if (!force && !(data.items || []).length && !(data.funnels || []).length) return { ok: false, skipped: true };
-    if (!cfg.includeMedia) {
+    if (!withMedia) {
       data.items = (data.items || []).map((i) => {
         if (!i.data) return i;
         const c = Object.assign({}, i);
@@ -323,23 +344,29 @@ async function autoBackup(force) {
     if (!fin || !fin.url) throw new Error('falha ao montar o arquivo');
     const now = new Date();
     const stamp = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0') + '_' + String(now.getHours()).padStart(2, '0') + 'h' + String(now.getMinutes()).padStart(2, '0');
-    const dlId = await chrome.downloads.download({ url: fin.url, filename: 'ZapFunil-backups/zapfunil-auto-' + stamp + (cfg.includeMedia ? '' : '-sem-midias') + '.json', conflictAction: 'uniquify', saveAs: false });
+    const dlId = await chrome.downloads.download({ url: fin.url, filename: 'ZapFunil-backups/zapfunil-auto-' + stamp + (withMedia ? '' : '-sem-midias') + '.json', conflictAction: 'uniquify', saveAs: false });
     const res = await waitDownload(dlId);
     chrome.runtime.sendMessage({ target: 'zf-offscreen', type: 'revoke', id }).catch(() => {});
     if (!res.ok) throw new Error('download ' + res.err);
     // guarda só os N mais recentes (apaga os antigos que a própria extensão criou)
-    const ids = (d.autoBackupIds || []).concat([dlId]);
+    // o último backup COM mídias nunca é apagado (os leves não têm os áudios/vídeos)
+    const fullId = withMedia ? dlId : (await chrome.storage.local.get('autoBackupFullId')).autoBackupFullId;
+    let ids = (d.autoBackupIds || []).concat([dlId]);
     const keep = Math.max(1, Number(cfg.keep) || 4);
-    while (ids.length > keep) {
-      const old = ids.shift();
+    while (ids.filter((x) => x !== fullId).length > keep - (fullId && fullId !== dlId ? 1 : 0) && ids.length > 1) {
+      const old = ids.find((x) => x !== fullId && x !== dlId);
+      if (old === undefined) break;
+      ids = ids.filter((x) => x !== old);
       await chrome.downloads.removeFile(old).catch(() => {});
       await chrome.downloads.erase({ id: old }).catch(() => {});
     }
     const [item] = await chrome.downloads.search({ id: dlId });
-    await chrome.storage.local.set({ autoBackupLast: Date.now(), autoBackupIds: ids, autoBackupInfo: { at: Date.now(), size: fin.size, file: item ? item.filename : '', error: '' } });
+    const ok = { autoBackupLast: Date.now(), autoBackupIds: ids, autoBackupSig: sig, autoBackupFailAt: 0, autoBackupInfo: { at: Date.now(), size: fin.size, file: item ? item.filename : '', error: '' } };
+    if (withMedia) Object.assign(ok, { autoBackupMediaSig: mediaSig, autoBackupFullId: dlId });
+    await chrome.storage.local.set(ok);
     return { ok: true, size: fin.size, file: item ? item.filename : '' };
   } catch (e) {
-    await chrome.storage.local.set({ autoBackupInfo: Object.assign({}, (await chrome.storage.local.get('autoBackupInfo')).autoBackupInfo || {}, { error: e.message || String(e), errorAt: Date.now() }) });
+    await chrome.storage.local.set({ autoBackupFailAt: Date.now(), autoBackupInfo: Object.assign({}, (await chrome.storage.local.get('autoBackupInfo')).autoBackupInfo || {}, { error: e.message || String(e), errorAt: Date.now() }) });
     return { ok: false, error: e.message || String(e) };
   } finally {
     bkBusy = false;
@@ -365,8 +392,8 @@ async function migrateMedia() {
   try {
     const { items, mediaMigratedAt } = await chrome.storage.local.get(['items', 'mediaMigratedAt']);
     if (!Array.isArray(items) || !items.some((i) => i && i.data)) return;
-    const d = await chrome.storage.local.get(['hostKind']);
-    if (!mediaMigratedAt && d.hostKind !== 'server') {
+    const d = await chrome.storage.local.get(['hostKind', 'mediaMigrationBackup']);
+    if (!mediaMigratedAt && !d.mediaMigrationBackup && d.hostKind !== 'server') { // backup antes de migrar: só 1 vez na vida
       const r = await autoBackup(true).catch((e) => ({ ok: false, error: e.message }));
       await chrome.storage.local.set({ mediaMigrationBackup: r && r.ok ? (r.file || 'ok') : 'falhou: ' + ((r && r.error) || '?') });
     }
@@ -472,6 +499,28 @@ async function seedFunnelStages() {
   await chrome.storage.local.set({ zfStagesSeeded: Date.now() });
 }
 setTimeout(() => seedFunnelStages().catch(() => {}), 6000);
+
+
+// (1x) remarketing da NOVA: adiciona as 4 regras e as 7 mensagens (só o que ainda não existe; nada é apagado ou trocado)
+const NOVA_RMKT_ITEMS = [{"id": "nova-rm1-t1", "type": "text", "name": "NOVA Rmkt 1 · Viu minha mensagem?", "text": "opa {primeiro_nome}, conseguiu ver minha mensagem?", "folder": "NOVA Trader"}, {"id": "nova-rm2-t1", "type": "text", "name": "NOVA Rmkt 2 · Tem 10 min agora?", "text": "e aí, consegue tirar 10 min agora?", "folder": "NOVA Trader"}, {"id": "nova-rm2-t2", "type": "text", "name": "NOVA Rmkt 2 · Quando tiver um tempinho", "text": "{primeiro_nome}, quando tiver um tempinho me fala que te explico rapidinho 🙏", "folder": "NOVA Trader"}, {"id": "nova-rm3-t1", "type": "text", "name": "NOVA Rmkt 3 · Assistiu os vídeos?", "text": "conseguiu assistir os vídeos?", "folder": "NOVA Trader"}, {"id": "nova-rm3-t2", "type": "text", "name": "NOVA Rmkt 3 · Ficou dúvida?", "text": "ficou alguma dúvida? pode mandar aqui que eu te respondo", "folder": "NOVA Trader"}, {"id": "nova-rm4-t1", "type": "text", "name": "NOVA Rmkt 4 · O que achou?", "text": "e aí, o que achou?", "folder": "NOVA Trader"}, {"id": "nova-rm4-t2", "type": "text", "name": "NOVA Rmkt 4 · Ficou com dúvidas?", "text": "opa amg, vc ficou com dúvidas? fiquei aguardando seu retorno...", "folder": "NOVA Trader"}];
+const NOVA_RMKT_RULES = [{"id": "nova-rmkt-1", "name": "NOVA Rmkt 1 · Abordado", "enabled": true, "mode": "no_reply", "triggers": ["funnel:nova-funil-1", "label:NOVA Abordado"], "stages": [{"delay": 10800, "delayUnit": "h", "targetType": "item", "targetId": "nova-rm1-t1"}], "stopOnManual": true, "stopOnOtherFunnel": true, "restartOnReply": true, "coldOnEnd": true, "coldHours": 24, "replyWindowHours": 72, "window": {"enabled": true, "start": "08:00", "end": "21:00", "days": [0, 1, 2, 3, 4, 5, 6]}, "maxLateHours": 0, "folder": "NOVA Trader"}, {"id": "nova-rmkt-2", "name": "NOVA Rmkt 2 · Conversando", "enabled": true, "mode": "no_reply", "triggers": ["funnel:nova-funil-2", "label:NOVA Conversando"], "stages": [{"delay": 7200, "delayUnit": "h", "targetType": "item", "targetId": "nova-rm2-t1"}, {"delay": 79200, "delayUnit": "h", "targetType": "item", "targetId": "nova-rm2-t2"}], "stopOnManual": true, "stopOnOtherFunnel": true, "restartOnReply": true, "coldOnEnd": true, "coldHours": 24, "replyWindowHours": 72, "window": {"enabled": true, "start": "08:00", "end": "21:00", "days": [0, 1, 2, 3, 4, 5, 6]}, "maxLateHours": 0, "folder": "NOVA Trader"}, {"id": "nova-rmkt-3", "name": "NOVA Rmkt 3 · Apresentação", "enabled": true, "mode": "no_reply", "triggers": ["funnel:nova-funil-3", "label:NOVA Apresentação"], "stages": [{"delay": 21600, "delayUnit": "h", "targetType": "item", "targetId": "nova-rm3-t1"}, {"delay": 151200, "delayUnit": "h", "targetType": "item", "targetId": "nova-rm3-t2"}], "stopOnManual": true, "stopOnOtherFunnel": true, "restartOnReply": true, "coldOnEnd": true, "coldHours": 24, "replyWindowHours": 72, "window": {"enabled": true, "start": "08:00", "end": "21:00", "days": [0, 1, 2, 3, 4, 5, 6]}, "maxLateHours": 0, "folder": "NOVA Trader"}, {"id": "nova-rmkt-4", "name": "NOVA Rmkt 4 · Proposta", "enabled": true, "mode": "no_reply", "triggers": ["funnel:nova-funil-4", "label:NOVA Proposta"], "stages": [{"delay": 7200, "delayUnit": "h", "targetType": "item", "targetId": "nova-rm4-t1"}, {"delay": 79200, "delayUnit": "h", "targetType": "item", "targetId": "nova-rm4-t2"}], "stopOnManual": true, "stopOnOtherFunnel": true, "restartOnReply": true, "coldOnEnd": true, "coldHours": 24, "replyWindowHours": 72, "window": {"enabled": true, "start": "08:00", "end": "21:00", "days": [0, 1, 2, 3, 4, 5, 6]}, "maxLateHours": 0, "folder": "NOVA Trader"}];
+async function seedNovaRmkt() {
+  const d = await chrome.storage.local.get(['items', 'remarketing', 'funnels', 'zfNovaRmkt1', 'hostKind']);
+  if (d.zfNovaRmkt1 || !Array.isArray(d.items) || !Array.isArray(d.funnels)) return;
+  if (!d.funnels.some((f) => f.id === 'nova-funil-1')) return; // sem os funis NOVA aqui: não faz nada
+  const haveI = new Set(d.items.map((i) => i.id));
+  const haveR = new Set((d.remarketing || []).map((r) => r.id));
+  const addI = NOVA_RMKT_ITEMS.filter((i) => !haveI.has(i.id));
+  const addR = NOVA_RMKT_RULES.filter((r) => !haveR.has(r.id));
+  // relê na hora de gravar (o WhatsApp/painel podem ter mexido nesse meio-tempo)
+  const cur = await chrome.storage.local.get(['items', 'remarketing']);
+  const out = {};
+  if (addI.length) out.items = (cur.items || []).concat(addI.filter((i) => !(cur.items || []).some((x) => x.id === i.id)));
+  if (addR.length) out.remarketing = (cur.remarketing || []).concat(addR.filter((r) => !(cur.remarketing || []).some((x) => x.id === r.id)));
+  out.zfNovaRmkt1 = Date.now();
+  await chrome.storage.local.set(out);
+}
+setTimeout(() => seedNovaRmkt().catch(() => {}), 8000);
 
 
 // (1x) tira a regra "acesso vitalicio → APEX" (produto não deve disparar nada)
