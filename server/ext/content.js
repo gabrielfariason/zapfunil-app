@@ -1078,11 +1078,12 @@
   }
 
   // ---- próxima etapa sugerida: NOVA 1→2→3→4 · APEX 1→2→3→4→link · Afiliado 1→2→3→4
-  // (entrada 'i:' = mensagem avulsa em vez de funil)
+  // (entrada 'i:' = mensagem avulsa em vez de funil; a mensagem "pedir dados" é a mesma em todas)
+  const ASK_RE = 'i:^(nova\\s*-\\s*)?pedir dados';
   const SEQS = [
-    [/^nova\s*1\b/, /^nova\s*2\b/, /^nova\s*3\b/, /^nova\s*4\b/, 'i:^nova\\s*-\\s*pedir dados', 'i:^nova\\s*-\\s*link\\b'],
-    [/^1\s*apex\b/, /^2\s*apex\b/, /^3\s*apex\b/, /^4\s*apex\b/, /^apex\s*link\b/],
-    [/^afiliado\s*1\b/, /^afiliado\s*2\b/, /^afiliado\s*3\b/, /^afiliado\s*4\b/]
+    [/^nova\s*1\b/, /^nova\s*2\b/, /^nova\s*3\b/, /^nova\s*4\b/, ASK_RE, 'i:^nova\\s*-\\s*link\\b'],
+    [/^1\s*apex\b/, /^2\s*apex\b/, /^3\s*apex\b/, /^4\s*apex\b/, ASK_RE, /^apex\s*link\b/],
+    [/^afiliado\s*1\b/, /^afiliado\s*2\b/, /^afiliado\s*3\b/, /^afiliado\s*4\b/, ASK_RE]
   ];
   function seqLists() {
     const fs = (DB && DB.funnels) || [];
@@ -1098,19 +1099,20 @@
     }));
   }
   // [lista, índice] do funil numa sequência, ou null
-  function seqPos(funnelId) {
+  function seqPos(funnelId, prevIds) {
     if (!funnelId) return null;
-    for (const l of seqLists()) {
-      const i = l.indexOf(funnelId);
-      if (i >= 0) return [l, i];
-    }
-    return null;
+    const hits = seqLists().filter((l) => l.indexOf(funnelId) >= 0);
+    if (!hits.length) return null;
+    // passo que existe em mais de uma sequência (ex.: "pedir dados"): vale a sequência do envio anterior
+    const l = hits.find((x) => (prevIds || []).some((p) => p !== funnelId && x.indexOf(p) >= 0)) || hits[0];
+    return [l, l.indexOf(funnelId)];
   }
   const numOf = (id) => String(id || '').replace(/@.*/, '');
   async function noteLastSeq(chatId, funnelId) {
     await mutate('leads', (L) => {
       const l = Object.assign({ stages: {}, path: [] }, L[chatId] || {});
       l.lastSeq = { id: funnelId, t: Date.now() };
+      l.seqPath = [funnelId].concat((l.seqPath || []).filter((x) => x !== funnelId)).slice(0, 8);
       l.updatedAt = Date.now();
       L[chatId] = l;
       return L;
@@ -1124,19 +1126,23 @@
     const lead = lk ? L[lk] : null;
     if (lead && Object.keys(lead.stages || {}).some((k) => k.startsWith('alunos'))) return null; // já é aluno
     let last = lead && lead.lastSeq ? lead.lastSeq : null;
+    const recent = ((lead && lead.seqPath) || []).slice();
     // sem registro novo: procura no histórico de envios o último funil da sequência mandado para essa pessoa
     const n = numOf(chatId);
+    let firstH = true;
     for (const h of DB.history || []) {
       if (!h.ok || numOf(h.chatId) !== n) continue;
       const f = DB.funnels.find((x) => x.name === h.what);
       const it = !f ? DB.items.find((x) => x.name === h.what) : null;
       const hid = f ? f.id : it ? 'item-' + it.id : null;
       if (!hid || !seqPos(hid)) continue;
-      if (!last || (h.t || 0) > (last.t || 0)) last = { id: hid, t: h.t };
-      break;
+      if (recent.indexOf(hid) < 0) recent.push(hid);
+      if (firstH && (!last || (h.t || 0) > (last.t || 0))) last = { id: hid, t: h.t };
+      firstH = false;
+      if (recent.length >= 8) break;
     }
     if (!last) return null;
-    const pos = seqPos(last.id);
+    const pos = seqPos(last.id, recent);
     if (!pos) return null;
     const [list, i] = pos;
     for (let k = i + 1; k < list.length; k++) {

@@ -540,6 +540,22 @@ async function seedNovaPrefill() {
 }
 setTimeout(() => seedNovaPrefill().catch(() => {}), 9000);
 
+// (1x) ✍️ checkout preenchido também nos links da APEX (Hubla e o secundário da Hotmart) — só marca; o texto não muda
+async function seedApexPrefill() {
+  const d = await chrome.storage.local.get(['items', 'zfApexPrefill1']);
+  if (d.zfApexPrefill1 || !Array.isArray(d.items)) return;
+  const IDS = ['zv-c0e975d0-0828', 'zv-73ea8177-4157'];
+  const cur = (await chrome.storage.local.get('items')).items || [];
+  let n = 0;
+  const items = cur.map((i) => {
+    if (IDS.indexOf(i.id) < 0 || i.prefill || i.type !== 'text') return i;
+    n++;
+    return Object.assign({}, i, { prefill: true });
+  });
+  await chrome.storage.local.set(n ? { items, zfApexPrefill1: Date.now() } : { zfApexPrefill1: Date.now() });
+}
+setTimeout(() => seedApexPrefill().catch(() => {}), 10000);
+
 
 // (1x) tira a regra "acesso vitalicio → APEX" (produto não deve disparar nada)
 (async () => {
