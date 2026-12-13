@@ -257,7 +257,7 @@ label.l{display:block;font-size:13px;color:var(--mute);margin:14px 0 6px}
 <script src="lame.min.js"></script>
 <script>
 {
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.3.1';
 const SB_URL = 'https://kjntxjencxxauhzulera.supabase.co';
 const SB_KEY = 'sb_publishable_UsD2jKHI97zFRkSHkM87iA_G0KKfrWq';
 const $ = (s, r) => (r || document).querySelector(s);
@@ -698,7 +698,7 @@ async function pollChat() {
 function applyChat(d, id) {
   if (!chat || chat.id !== id || !d || d.at === chat.at) return;
   chat.at = d.at; chat.msgs = d.msgs || [];
-  const nxId = d.next ? d.next.id : ''; if (nxId !== (chat.next ? chat.next.id : '')) { chat.next = d.next || null; renderQuick(); }
+  const nxId = d.next ? (d.next.kind || '') + d.next.id : ''; if (nxId !== (chat.next ? (chat.next.kind || '') + chat.next.id : '')) { chat.next = d.next || null; renderQuick(); }
   if (d.name && !hasLetters(chat.c.name)) chat.c.name = d.name;
   chat.pend = chat.pend.filter((p) => !chat.msgs.some((m) => m.fromMe && m.t * 1000 >= p.t - 60000 && (p.audio ? m.type === 'ptt' : m.text === p.text)));
   renderMsgs(); renderChatMeta();
@@ -755,11 +755,11 @@ function renderQuick(force) {
   const quick = $('#quick');
   const list = entries();
   // próxima etapa sugerida para esta conversa (vem do Mac): primeiro chip, em verde
-  const nx = chat && chat.next ? list.find((x) => x.kind === 'funnel' && x.id === chat.next.id) : null;
+  const nx = chat && chat.next ? list.find((x) => x.kind === (chat.next.kind || 'funnel') && x.id === chat.next.id) : null;
   const sig = JSON.stringify(list.map((x) => x.id + x.name)) + '|' + (nx ? nx.id : '');
   if (!force && quick.dataset.sig === sig) return;
   quick.dataset.sig = sig;
-  quick.innerHTML = (nx ? `<button class="chip nx" data-k="funnel" data-id="${esc(nx.id)}">⏭️ Próximo: ${esc(nx.name)}</button>` : '')
+  quick.innerHTML = (nx ? `<button class="chip nx" data-k="${nx.kind}" data-id="${esc(nx.id)}">⏭️ Próximo: ${esc(nx.name)}</button>` : '')
     + list.map((x) => `<button class="chip${x.kind === 'funnel' ? ' f' : ''}" data-k="${x.kind}" data-id="${esc(x.id)}">${svg(TYPE[x.t][0])}${esc(x.name)}</button>`).join('');
   quick.classList.toggle('hide', !list.length);
 }

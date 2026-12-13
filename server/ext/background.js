@@ -522,6 +522,24 @@ async function seedNovaRmkt() {
 }
 setTimeout(() => seedNovaRmkt().catch(() => {}), 8000);
 
+// (1x) checkout preenchido na NOVA: cria a mensagem "NOVA - Pedir dados" e liga o ✍️ no "NOVA - Link R$199" (só adiciona/marca; nada é apagado)
+const NOVA_ASK_ITEM = { id: 'nova-pedir-dados', type: 'text', name: 'NOVA - Pedir dados', folder: 'NOVA Trader', askData: true,
+  text: 'perfeitoo! vou te pedir so 2 infos aqui, ai já te mando o link com tudo preenchido, aí é só finalizar 🙏\n\n1: seu nome completo\n2: seu e-mail' };
+async function seedNovaPrefill() {
+  const d = await chrome.storage.local.get(['items', 'zfNovaPrefill1']);
+  if (d.zfNovaPrefill1 || !Array.isArray(d.items)) return;
+  const link = d.items.find((i) => i.id === 'mx3luwk6x86lon' || (i.type === 'text' && /^nova\s*-\s*link\b/i.test(i.name || '') && /pay\.hub\.la/.test(i.text || '')));
+  if (!link) return; // sem a mensagem do link da NOVA aqui: não faz nada
+  const cur = (await chrome.storage.local.get('items')).items || [];
+  const items = cur.map((i) => (i.id === link.id && !i.prefill ? Object.assign({}, i, { prefill: true }) : i));
+  if (!items.some((i) => i.id === NOVA_ASK_ITEM.id)) {
+    const at = items.findIndex((i) => i.id === link.id);
+    items.splice(at < 0 ? items.length : at, 0, Object.assign({}, NOVA_ASK_ITEM));
+  }
+  await chrome.storage.local.set({ items, zfNovaPrefill1: Date.now() });
+}
+setTimeout(() => seedNovaPrefill().catch(() => {}), 9000);
+
 
 // (1x) tira a regra "acesso vitalicio → APEX" (produto não deve disparar nada)
 (async () => {

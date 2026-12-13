@@ -357,5 +357,58 @@ const ZF = (() => {
     return { n: bad.length, camp };
   }
 
-  return { DEFAULT_JOURNEYS, journeys, journeyOf, stagePlan, allStages, coldStage, campRetryFailed, DEFAULT_SETTINGS, setVariations, dayKey, folders, MEDIA, mediaKey, splitItems, getMedia, withMedia, fullItems, KEYS, OBJ_KEYS, UNIT, UNIT_LABEL, fmtDelay, nextAllowed, isOptOut, uid, load, save, normalizeNumber, applyVars, matchTrigger, normalizeText, typeLabel, typeIcon, fmtDuration, escapeHtml, greeting };
+  // ---- checkout preenchido: completa links da Hubla, Kiwify e Hotmart com nome, e-mail e telefone do lead
+  // buyer = { name, email, phone (só dígitos, com ou sem 55) }
+  function checkoutParams(host, b) {
+    const ph = String(b.phone || '').replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '');
+    const p = [];
+    if (/hotmart\.com$/.test(host)) {
+      if (b.name) p.push(['name', b.name]);
+      if (b.email) p.push(['email', b.email]);
+      if (ph) { p.push(['phoneac', ph.slice(0, 2)]); p.push(['phonenumber', ph.slice(2)]); }
+    } else {
+      if (b.name) p.push(['name', b.name]);
+      if (b.email) p.push(['email', b.email]);
+      if (ph) p.push(['phone', ph]);
+    }
+    return p;
+  }
+  const CHECKOUT_RE = /https?:\/\/(pay\.hub\.la|pay\.kiwify\.com(?:\.br)?|pay\.hotmart\.com)\/[^\s<>"')]+/gi;
+  function prefillCheckout(text, buyer) {
+    if (!buyer || !(buyer.name || buyer.email || buyer.phone)) return text;
+    return String(text || '').replace(CHECKOUT_RE, (url) => {
+      try {
+        const u = new URL(url);
+        checkoutParams(u.hostname, buyer).forEach(([k, v]) => { if (!u.searchParams.has(k)) u.searchParams.set(k, v); });
+        return u.toString();
+      } catch (e) {
+        return url;
+      }
+    });
+  }
+  const hasCheckout = (text) => { CHECKOUT_RE.lastIndex = 0; const r = CHECKOUT_RE.test(String(text || '')); CHECKOUT_RE.lastIndex = 0; return r; };
+  // lê nome completo e e-mail de uma resposta do lead ("1: João Silva / 2: joao@x.com", em uma ou várias mensagens)
+  function parseBuyer(text) {
+    const out = {};
+    const t = String(text || '');
+    const em = t.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/);
+    if (em) out.email = em[0].toLowerCase();
+    for (let line of t.split(/\n|;|\||,(?=\s*(?:\d\s*[:.)-]|e-?mail|nome))|\s(?=\d\s*[:.)\-–]\s)/i)) {
+      line = line.replace(/[A-Za-z0-9._%+-]+@\S+/g, ' ')
+        .replace(/^\s*\d\s*[:.)\-–]\s*/, '')
+        .replace(/^\s*(meu\s+)?(nome(\s+completo)?|e-?mail)\s*(é|e|:|-)?\s*/i, '')
+        .replace(/[*_~"“”]/g, '')
+        .trim();
+      if (!line || /\d/.test(line)) continue;
+      const words = line.split(/\s+/).filter(Boolean);
+      if (words.length < 2 || words.length > 7) continue;
+      if (!words.every((w) => /^[A-Za-zÀ-ÖØ-öø-ÿ'.-]+$/.test(w))) continue;
+      if (/\b(meu|minha|segue|aqui|obrigad|valeu|blz|beleza|ok|show|pode|quero|vou|tudo|bom|boa|oi|ola|olá)\b/i.test(line) && words.length < 4) continue;
+      out.name = words.map((w) => (/^(da|de|do|das|dos|e)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())).join(' ');
+      break;
+    }
+    return out;
+  }
+
+  return { prefillCheckout, hasCheckout, parseBuyer, DEFAULT_JOURNEYS, journeys, journeyOf, stagePlan, allStages, coldStage, campRetryFailed, DEFAULT_SETTINGS, setVariations, dayKey, folders, MEDIA, mediaKey, splitItems, getMedia, withMedia, fullItems, KEYS, OBJ_KEYS, UNIT, UNIT_LABEL, fmtDelay, nextAllowed, isOptOut, uid, load, save, normalizeNumber, applyVars, matchTrigger, normalizeText, typeLabel, typeIcon, fmtDuration, escapeHtml, greeting };
 })();

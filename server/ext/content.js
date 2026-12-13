@@ -332,8 +332,12 @@
     const simulate = opts.simulate !== false;
     const secs = simulate ? (opts.simSecs != null ? opts.simSecs : simSeconds(item, ctx)) : 0;
     if (item.type === 'text') {
-      const text = ZF.applyVars(item.text, ctx);
+      let text = ZF.applyVars(item.text, ctx);
       if (!text.trim()) return;
+      if (item.prefill && ZF.hasCheckout(text)) {
+        const b = await buyerFor(chatId).catch(() => null);
+        if (b) text = ZF.prefillCheckout(text, b);
+      }
       if (secs > 0.2) {
         setPhase(run, 'digitando', secs);
         await simWait(chatId, 'typing', secs, run);
@@ -342,6 +346,7 @@
       markBot(chatId);
       await call('sendText', chatId, text, opts.mentionAll || opts.mentionIds ? { mentionAll: !!opts.mentionAll, mentionIds: opts.mentionIds } : undefined);
       markBot(chatId);
+      if (item.askData) noteAskData(chatId).catch(() => {});
     } else if (item.type === 'audio') {
       if (secs > 0.2) {
         setPhase(run, 'gravando', secs);
@@ -554,6 +559,7 @@
     }
     if (isLeader && m.isGroup && !m.fromMe) gOnMessage(m);
     if (isLeader) leadOnMessage(m);
+    if (isLeader) buyerCapture(m);
     if (isLeader) {
       try {
         // respostas sempre contam para cancelar remarketing, mesmo com automações pausadas
@@ -1033,15 +1039,60 @@
 
   // ---------------------------------------------------------------- JORNADA / ETIQUETAS
   // leads: { chatId: { name, stages: { jornada(:etapa p/ multi): { stage, since } }, path: [{ s, t }], lastOut, lastIn, lastFunnel, updatedAt } }
+  // ---- dados do comprador (checkout preenchido) — só nas conversas em que você mandou a mensagem "pedir dados"
+  const leadKeyOf = (L, chatId) => (L[chatId] ? chatId : Object.keys(L).find((k) => numOf(k) === numOf(chatId)));
+  async function noteAskData(chatId) {
+    await mutate('leads', (L) => {
+      const k = leadKeyOf(L, chatId) || chatId;
+      const l = Object.assign({ stages: {}, path: [] }, L[k] || {});
+      l.askDataAt = Date.now();
+      l.updatedAt = Date.now();
+      L[k] = l;
+      return L;
+    });
+  }
+  function buyerCapture(m) {
+    if (m.fromMe || m.isGroup || !m.body || !DB || !DB.leads) return;
+    const k = leadKeyOf(DB.leads, m.chatId);
+    const l = k ? DB.leads[k] : null;
+    if (!l || !l.askDataAt || Date.now() - l.askDataAt > 24 * 3600000) return;
+    const got = ZF.parseBuyer(m.body);
+    if (!got.name && !got.email) return;
+    mutate('leads', (L) => {
+      const kk = leadKeyOf(L, m.chatId);
+      if (!kk) return L;
+      const cur = Object.assign({}, L[kk].buyer || {});
+      if (got.email) cur.email = got.email;
+      if (got.name && (!cur.name || !cur.nameManual)) cur.name = got.name;
+      cur.at = Date.now();
+      L[kk] = Object.assign({}, L[kk], { buyer: cur, updatedAt: Date.now() });
+      return L;
+    }).catch(() => {});
+  }
+  async function buyerFor(chatId) {
+    const L = (DB && DB.leads) || {};
+    const k = leadKeyOf(L, chatId);
+    const b = Object.assign({}, (k && L[k].buyer) || {});
+    b.phone = await call('phoneOf', chatId).catch(() => '') || '';
+    return b.name || b.email || b.phone ? b : null;
+  }
+
   // ---- próxima etapa sugerida: NOVA 1→2→3→4 · APEX 1→2→3→4→link · Afiliado 1→2→3→4
+  // (entrada 'i:' = mensagem avulsa em vez de funil)
   const SEQS = [
-    [/^nova\s*1\b/, /^nova\s*2\b/, /^nova\s*3\b/, /^nova\s*4\b/],
+    [/^nova\s*1\b/, /^nova\s*2\b/, /^nova\s*3\b/, /^nova\s*4\b/, 'i:^nova\\s*-\\s*pedir dados', 'i:^nova\\s*-\\s*link\\b'],
     [/^1\s*apex\b/, /^2\s*apex\b/, /^3\s*apex\b/, /^4\s*apex\b/, /^apex\s*link\b/],
     [/^afiliado\s*1\b/, /^afiliado\s*2\b/, /^afiliado\s*3\b/, /^afiliado\s*4\b/]
   ];
   function seqLists() {
     const fs = (DB && DB.funnels) || [];
+    const its = (DB && DB.items) || [];
     return SEQS.map((seq) => seq.map((re) => {
+      if (typeof re === 'string') {
+        const rx = new RegExp(re.slice(2));
+        const it = its.find((x) => rx.test(ZF.normalizeText(x.name || '')));
+        return it ? 'item-' + it.id : null;
+      }
       const f = fs.find((x) => re.test(ZF.normalizeText(x.name || '')));
       return f ? f.id : null;
     }));
@@ -1078,8 +1129,10 @@
     for (const h of DB.history || []) {
       if (!h.ok || numOf(h.chatId) !== n) continue;
       const f = DB.funnels.find((x) => x.name === h.what);
-      if (!f || !seqPos(f.id)) continue;
-      if (!last || (h.t || 0) > (last.t || 0)) last = { id: f.id, t: h.t };
+      const it = !f ? DB.items.find((x) => x.name === h.what) : null;
+      const hid = f ? f.id : it ? 'item-' + it.id : null;
+      if (!hid || !seqPos(hid)) continue;
+      if (!last || (h.t || 0) > (last.t || 0)) last = { id: hid, t: h.t };
       break;
     }
     if (!last) return null;
@@ -1088,8 +1141,13 @@
     const [list, i] = pos;
     for (let k = i + 1; k < list.length; k++) {
       if (!list[k]) continue;
+      if (list[k].startsWith('item-')) {
+        const it = DB.items.find((x) => 'item-' + x.id === list[k]);
+        if (it) return { kind: 'item', id: it.id, name: it.name };
+        continue;
+      }
       const f = DB.funnels.find((x) => x.id === list[k]);
-      if (f) return f;
+      if (f) return { kind: 'funnel', id: f.id, name: f.name };
     }
     return null;
   }
@@ -1889,10 +1947,19 @@
     const footer = document.querySelector('#main footer');
     const rect = (footer || document.body).getBoundingClientRect();
     const btnOk = el('button', { class: 'zf-c-ok', onclick: go }, ['Enviar ↵']);
+    // link do checkout que vai preenchido
+    let prefillNote = null;
+    const pItems = r.kind === 'item' ? [r.obj] : (r.obj.steps || []).map((st) => DB.items.find((x) => x.id === st.itemId)).filter(Boolean);
+    if (pItems.some((it) => it.prefill && it.type === 'text' && ZF.hasCheckout(it.text))) {
+      const b = await buyerFor(chat.id).catch(() => null);
+      const parts = b ? [b.name, b.email, b.phone ? '+' + b.phone : ''].filter(Boolean) : [];
+      prefillNote = el('div', { class: 'zf-c-from', text: b && (b.name || b.email) ? '✍️ link vai preenchido: ' + parts.join(' · ') : '✍️ sem dados ainda — vai o link normal' + (b && b.phone ? ' (só com o telefone)' : '') });
+    }
     confirmEl = el('div', { class: 'zf-confirm', role: 'dialog' }, [
       el('div', { class: 'zf-c-title' }, [entryIcon(r) + ' ', el('b', { text: r.obj.name })]),
       r.fromStep ? el('div', { class: 'zf-c-from', text: '▶ a partir da mensagem ' + (r.fromStep + 1) + ' (' + (r.obj.steps.length - r.fromStep) + ' de ' + r.obj.steps.length + ')' }) : null,
       el('div', { class: 'zf-c-sub', text: 'para ' + (chat.name || chat.id.replace(/@.*/, '')) + (running.has(chat.id) ? ' · entra na fila' : '') }),
+      prefillNote,
       el('div', { class: 'zf-c-btns' }, [el('button', { class: 'zf-c-no', onclick: closeConfirm }, ['Cancelar']), btnOk])
     ]);
     if (footer) {
@@ -2026,12 +2093,12 @@
     try {
       const chat = await call('activeChat').catch(() => null);
       const nx = chat && !chat.isGroup ? nextFunnelFor(chat.id) : null;
-      const sig = (chat ? chat.id : '') + '|' + (nx ? nx.id + nx.name : '');
+      const sig = (chat ? chat.id : '') + '|' + (nx ? nx.kind + nx.id + nx.name : '');
       if (sig === nextSig && slot.isConnected) return;
       nextSig = sig;
       slot.innerHTML = '';
       if (!nx) return;
-      const r = allEntries().find((x) => x.kind === 'funnel' && x.obj.id === nx.id);
+      const r = allEntries().find((x) => x.kind === nx.kind && x.obj.id === nx.id);
       if (!r) return;
       slot.appendChild(el('button', { class: 'zf-chip zf-chip-next', title: 'Próxima etapa para esta conversa — clique para enviar', onclick: () => confirmAndSend(r) }, [
         el('span', { class: 'zf-chip-ic', text: '⏭️' }),
@@ -2383,7 +2450,7 @@
     const msgs = await call('chatMessages', chatId, 50);
     const name = await call('contactName', chatId).catch(() => '');
     const nx = nextFunnelFor(chatId);
-    await bg({ type: 'remote:chat', chatId, data: { name, msgs, at: Date.now(), next: nx ? { id: nx.id, name: nx.name } : null } });
+    await bg({ type: 'remote:chat', chatId, data: { name, msgs, at: Date.now(), next: nx ? { id: nx.id, name: nx.name, kind: nx.kind } : null } });
   }
   function chatChanged(chatId) {
     const exp = watched.get(chatId);

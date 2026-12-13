@@ -374,6 +374,18 @@
       const id = wid(chat.id);
       return { id, name: contactName(id), isGroup: /@g\.us$/.test(id) };
     },
+    // número de telefone (só dígitos, com DDI) de uma conversa — também para conversas @lid
+    async phoneOf(chatId) {
+      const id = String(chatId || '');
+      if (/@c\.us$/.test(id)) return id.replace(/@.*/, '');
+      if (/@lid$/.test(id)) {
+        try {
+          const e = await withTimeout(WPP.contact.getPnLidEntry(id), 4000, 'lid');
+          if (e && e.phoneNumber) return wid(e.phoneNumber).replace(/@.*/, '');
+        } catch (e) {}
+      }
+      return '';
+    },
     async resolve(target) {
       const id = await chatKey(await resolveChatId(target));
       return { id, name: contactName(id) };

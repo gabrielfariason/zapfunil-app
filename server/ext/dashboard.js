@@ -759,7 +759,9 @@
       let h = '';
       if (t === 'text') {
         h = `<label>Mensagem</label><textarea id="fText" placeholder="{Saudacao}, {primeiro_nome}! Tudo bem?">${esc(item.text || '')}</textarea>${varBtns()}
-          <div class="hint">Formatação do WhatsApp funciona: *negrito*, _itálico_, ~riscado~.</div>`;
+          <div class="hint">Formatação do WhatsApp funciona: *negrito*, _itálico_, ~riscado~.</div>
+          <label class="inline"><input type="checkbox" id="fPrefill" ${item.prefill ? 'checked' : ''}> ✍️ Link de checkout (Hubla, Kiwify, Hotmart) vai <b>preenchido</b> com nome, e-mail e telefone do lead</label>
+          <label class="inline"><input type="checkbox" id="fAskData" ${item.askData ? 'checked' : ''}> 📝 Esta mensagem <b>pede os dados</b> (nome e e-mail): a resposta do lead é lida e guardada por 24h</label>`;
       } else {
         const accept = { audio: 'audio/*,.ogg,.opus,.mp3,.m4a,.wav', image: 'image/*', video: 'video/*', document: '*/*' }[t];
         h = `<label>Arquivo</label><input type="file" id="fFile" accept="${accept}">
@@ -824,6 +826,10 @@
     $('#saveItem').onclick = async () => {
       item.name = $('#fName').value.trim();
       item.shortcut = $('#fShort').value.trim().replace(/^\//, '').replace(/\s+/g, '');
+      if (item.type === 'text' && $('#fPrefill')) {
+        if ($('#fPrefill').checked) item.prefill = true; else delete item.prefill;
+        if ($('#fAskData').checked) item.askData = true; else delete item.askData;
+      }
       const fold = $('#fFolder').value.trim().slice(0, 40);
       if (fold) item.folder = fold;
       else delete item.folder;
@@ -2714,7 +2720,7 @@
           const replied = l.lastIn && l.lastIn > (l.lastOut || 0);
           const num = '+' + id.replace(/@.*/, '');
           return `<div class="lcard" data-lead="${esc(id)}" title="${esc(num)}${l.lastFunnel ? ' · último: ' + esc(l.lastFunnel) : ''}"><b>${esc(l.name || num)}</b>
-            <small>há ${agoTxt(since)} nesta etapa</small>${replied ? '<span class="lrep">💬 respondeu</span>' : l.lastOut ? `<small class="lwait">⏳ sem resposta há ${agoTxt(l.lastOut)}</small>` : ''}${l.labelErr ? `<small class="lerr" title="${esc(l.labelErr)}">⚠️ etiqueta não aplicada</small>` : ''}</div>`;
+            <small>há ${agoTxt(since)} nesta etapa</small>${replied ? '<span class="lrep">💬 respondeu</span>' : l.lastOut ? `<small class="lwait">⏳ sem resposta há ${agoTxt(l.lastOut)}</small>` : ''}${l.labelErr ? `<small class="lerr" title="${esc(l.labelErr)}">⚠️ etiqueta não aplicada</small>` : ''}${l.buyer && (l.buyer.name || l.buyer.email) ? `<small class="lbuy" title="Dados para o checkout — clique para corrigir">✍️ ${esc([l.buyer.name, l.buyer.email].filter(Boolean).join(' · '))}</small>` : l.askDataAt ? '<small class="lbuy lbuy-wait" title="Clique para preencher">📝 dados pedidos</small>' : ''}</div>`;
         }).join('');
         return `<div class="kcol"><div class="khead">🏷️ ${esc(st)} <span>${list.length}</span></div>${cards || '<div class="hint" style="padding:8px">—</div>'}${list.length > 60 ? `<div class="hint" style="padding:6px">+${list.length - 60}…</div>` : ''}</div>`;
       }).join('') + `</div></div>`;
@@ -2722,6 +2728,32 @@
     h += `<div class="section"><h3>Etiquetas do WhatsApp</h3><p class="hint">Veja todas as etiquetas da sua conta Business. As que não são da jornada você pode juntar numa etapa (os contatos passam para ela) e depois apagar.</p>
       <div class="bar"><button class="btn sm sec" id="lLoad">🔄 Carregar etiquetas do WhatsApp</button><button class="btn sm sec" id="lMake">➕ Criar as etiquetas da jornada</button></div><div id="lWa"></div></div>`;
     $('#main').innerHTML = h;
+    // dados do comprador: ver e corrigir
+    document.querySelectorAll('.lbuy').forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        const id = b.closest('.lcard').dataset.lead;
+        const cur = (DB.leads[id] && DB.leads[id].buyer) || {};
+        openModal(`<h2>✍️ Dados para o checkout</h2><p class="hint">Vão preenchidos no link das mensagens marcadas com ✍️. O telefone vem do próprio WhatsApp.</p>
+          <label>Nome completo</label><input type="text" id="bName" value="${esc(cur.name || '')}">
+          <label>E-mail</label><input type="text" id="bMail" value="${esc(cur.email || '')}">
+          <div class="modal-foot"><button class="btn sec" id="bCancel">Cancelar</button><button class="btn" id="bSave">Salvar</button></div>`);
+        $('#bCancel').onclick = closeModal;
+        $('#bSave').onclick = async () => {
+          const name = $('#bName').value.trim();
+          const email = $('#bMail').value.trim().toLowerCase();
+          if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return toast('E-mail inválido');
+          const L = (await chrome.storage.local.get('leads')).leads || {};
+          if (!L[id]) return closeModal();
+          L[id] = Object.assign({}, L[id], { buyer: Object.assign({}, L[id].buyer || {}, { name, email, nameManual: true, at: Date.now() }), updatedAt: Date.now() });
+          await chrome.storage.local.set({ leads: L });
+          DB.leads = L;
+          closeModal();
+          toast('Dados salvos ✅');
+          renderLeads();
+        };
+      };
+    });
     $('#lOn').onchange = async (e) => {
       DB.settings.labelsOn = e.target.checked;
       await persist('settings');

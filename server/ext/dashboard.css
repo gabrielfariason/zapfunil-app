@@ -258,3 +258,6 @@ audio.mplayer { width: 100%; height: 36px; }
 .ldot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 7px; vertical-align: 0; }
 .lact { display: flex; gap: 6px; align-items: center; }
 .lact select { max-width: 200px; }
+.lcard .lbuy { display: block; margin-top: 4px; color: #25d366; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lcard .lbuy-wait { color: var(--mute, #999); }
+.lcard .lbuy:hover { text-decoration: underline; }
