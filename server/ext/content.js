@@ -1931,7 +1931,41 @@
     return rows.sort((a, b) => a.g - b.g || a.i - b.i);
   }
   const entryIcon = (r) => (r.kind === 'funnel' ? '🔁' : ZF.typeIcon(r.obj.type));
-  const composeBox = () => document.querySelector('#main footer [contenteditable="true"]');
+  // rodapé da conversa (caixa de texto). O WhatsApp muda o HTML de tempos em tempos:
+  // antes o <footer> era filho direto de #main; agora pode vir dentro de outra caixa.
+  function chatFooter() {
+    const m = document.getElementById('main');
+    if (m) {
+      const f = m.querySelector(':scope > footer') || m.querySelector('footer');
+      if (f) return f;
+    }
+    const anyF = [...document.querySelectorAll('footer')].find((f) => f.querySelector('[contenteditable="true"]'));
+    if (anyF) return anyF;
+    const ce = document.querySelector('#main [contenteditable="true"][role="textbox"], #main div[contenteditable="true"][data-tab]') ||
+      [...document.querySelectorAll('div[contenteditable="true"]')].find((e) => /mensagem|message/i.test((e.getAttribute('aria-label') || '') + (e.getAttribute('aria-placeholder') || '') + (e.getAttribute('title') || '')));
+    if (!ce) return null;
+    if (ce.closest('footer')) return ce.closest('footer');
+    // sem <footer>: sobe até a caixa da área de digitar (baixa e larga)
+    let n = ce;
+    for (let i = 0; i < 8 && n.parentElement && n.parentElement !== document.body; i++) {
+      const p = n.parentElement;
+      if (p.id === 'main' || p.getBoundingClientRect().height > 220) break;
+      n = p;
+    }
+    return n;
+  }
+  // onde a barra entra: logo depois do bloco do rodapé que fica direto dentro de #main
+  function barAnchor(footer) {
+    const m = document.getElementById('main');
+    let a = footer;
+    if (m && m.contains(footer)) while (a.parentElement && a.parentElement !== m) a = a.parentElement;
+    return a;
+  }
+  const inChatFooter = (node) => {
+    const f = chatFooter();
+    return !!(f && node && f.contains(node));
+  };
+  const composeBox = () => { const f = chatFooter(); return f ? f.querySelector('[contenteditable="true"]') : null; };
 
   // ---- confirmação
   let confirmEl = null;
@@ -1950,7 +1984,7 @@
     };
     if (DB.settings.confirmSend === false) return go();
     closeConfirm();
-    const footer = document.querySelector('#main footer');
+    const footer = chatFooter();
     const rect = (footer || document.body).getBoundingClientRect();
     const btnOk = el('button', { class: 'zf-c-ok', onclick: go }, ['Enviar ↵']);
     // link do checkout que vai preenchido
@@ -2074,18 +2108,18 @@
   }
   let barSig = '';
   function ensureBar() {
-    const main = document.getElementById('main');
-    const footer = main && main.querySelector(':scope > footer');
+    const footer = chatFooter();
     const cur = document.getElementById('zf-bar');
     if (!footer || barHidden || !DB) {
       if (cur) cur.remove();
       return;
     }
     const sig = JSON.stringify([barFilter, DB.funnels.map((f) => [f.id, f.name, f.steps.length]), DB.items.map((i) => [i.id, i.name, i.type])]);
-    if (cur && cur.previousElementSibling === footer && sig === barSig) return;
+    const anchorEl = barAnchor(footer);
+    if (cur && cur.previousElementSibling === anchorEl && sig === barSig) return;
     if (cur) cur.remove();
     barSig = sig;
-    footer.after(buildBar());
+    anchorEl.after(buildBar());
     nextSig = '';
     updateNext();
   }
@@ -2170,7 +2204,7 @@
     return scored.sort((a, b) => a.sc - b.sc || a.r.g - b.r.g || a.r.i - b.r.i).slice(0, 6).map((x) => x.r);
   }
   function renderSug(box) {
-    const footer = document.querySelector('#main footer');
+    const footer = chatFooter();
     if (!sugRows.length || !footer) return closeSug();
     if (!sugEl) {
       sugEl = el('div', { class: 'zf-sug' });
@@ -2197,16 +2231,16 @@
   }
   document.addEventListener('input', (e) => {
     const t = e.target;
-    if (!DB || !t || !t.isContentEditable || !t.closest('#main footer')) return;
+    if (!DB || !t || !t.isContentEditable || !inChatFooter(t)) return;
     if (DB.settings.suggestOnType === false) return closeSug();
     sugRows = matchEntries(t.innerText || '');
     sugIdx = 0;
     renderSug(t);
   }, true);
   document.addEventListener('focusout', (e) => {
-    if (sugEl && e.target && e.target.closest && e.target.closest('#main footer')) setTimeout(() => {
+    if (sugEl && e.target && inChatFooter(e.target)) setTimeout(() => {
       const a = document.activeElement;
-      if (!a || !a.closest || !a.closest('#main footer')) closeSug();
+      if (!a || !inChatFooter(a)) closeSug();
     }, 150);
   }, true);
 
@@ -2214,7 +2248,7 @@
   document.addEventListener('keydown', (e) => {
     if (!DB) return;
     const target = e.target;
-    if (!target || !target.isContentEditable || !target.closest('footer')) return;
+    if (!target || !target.isContentEditable || !inChatFooter(target)) return;
     if (sugEl && sugRows.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
