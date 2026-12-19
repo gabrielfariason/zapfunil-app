@@ -203,3 +203,4 @@
 .zf-name-in { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--zf-line, #3a3f44); background: var(--zf-bg2); color: var(--zf-ink); font-size: 14px; outline: none; }
 .zf-name-in:focus { border-color: #25d366; }
 .zf-name-btns { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.zf-pop-sep { height: 1px; margin: 4px 6px; background: var(--zf-line); }

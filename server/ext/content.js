@@ -2134,17 +2134,24 @@
       }
     }, { passive: false });
     bar.appendChild(el('button', { class: 'zf-bar-logo', title: 'Abrir painel ZapFunil', onclick: () => { if (!root.classList.contains('zf-open')) togglePanel(); } }, ['⚡']));
-    const menuBtn = el('button', { class: 'zf-bar-menu' + (barFilter !== 'all' ? ' zf-on' : ''), title: 'Filtrar a barra', onclick: () => {
-      openPop(menuBtn, el('div', { class: 'zf-pop-menu' }, BAR_FILTERS.map(([k, t]) => el('button', { class: 'zf-pop-opt' + (k === barFilter ? ' zf-on' : ''), onclick: () => {
+    const menuBtn = el('button', { class: 'zf-bar-menu' + (barFilter !== 'all' ? ' zf-on' : ''), title: 'Filtrar a barra · nome da pessoa', onclick: async () => {
+      const opts = BAR_FILTERS.map(([k, t]) => el('button', { class: 'zf-pop-opt' + (k === barFilter ? ' zf-on' : ''), onclick: () => {
         barFilter = k;
         chrome.storage.local.set({ barFilter: k });
         closePop();
         barSig = '';
         ensureBar();
-      } }, [t]))));
+      } }, [t]));
+      // nome usado em {nome}/{primeiro_nome} nesta conversa (editar fica aqui no menu)
+      const chat = waReady ? await call('activeChat').catch(() => null) : null;
+      if (chat && !chat.isGroup) {
+        const gn = await greetName(chat.id).catch(() => '');
+        opts.push(el('div', { class: 'zf-pop-sep' }));
+        opts.push(el('button', { class: 'zf-pop-opt', title: 'Nome usado em {nome}/{primeiro_nome}', onclick: () => editNamePop(chat.id, gn, menuBtn) }, ['👤 Nome: ' + (gn || 'sem nome') + '  ✏️']));
+      }
+      openPop(menuBtn, el('div', { class: 'zf-pop-menu' }, opts));
     } }, [barFilter === 'all' ? '☰' : (BAR_FILTERS.find((x) => x[0] === barFilter) || ['', '☰'])[1].split(' ')[0]]);
     bar.appendChild(menuBtn);
-    bar.appendChild(el('span', { class: 'zf-bar-next', id: 'zf-bar-name' }));
     bar.appendChild(el('span', { class: 'zf-bar-next', id: 'zf-bar-next' }));
     bar.appendChild(scroller);
     bar.appendChild(el('button', { class: 'zf-bar-hide', title: 'Esconder barra (reabre pelo ⚡ no canto)', onclick: () => {
