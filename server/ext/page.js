@@ -393,6 +393,24 @@
     async contactName(chatId) {
       return contactName(chatId);
     },
+    // nome que a pessoa colocou no próprio WhatsApp (não o nome salvo nos contatos)
+    async profileName(chatId) {
+      const ids = [chatId];
+      try {
+        if (/@lid$/.test(chatId)) {
+          const e = await withTimeout(WPP.contact.getPnLidEntry(chatId), 3000, 'lid');
+          if (e && e.phoneNumber) ids.push(wid(e.phoneNumber));
+        }
+      } catch (e) {}
+      for (const id of ids) {
+        try {
+          const c = WPP.whatsapp.ContactStore && WPP.whatsapp.ContactStore.get(id);
+          const n = c && (c.pushname || c.verifiedName);
+          if (n) return String(n);
+        } catch (e) {}
+      }
+      return '';
+    },
     async openChat(chatId) {
       await WPP.chat.openChatBottom(chatId);
       return true;

@@ -248,10 +248,24 @@ const ZF = (() => {
 
   // Variáveis: {nome} {primeiro_nome} {saudacao} {Saudacao} {data} {hora} {numero}
   // Spintax: {opção 1|opção 2|opção 3}
+
+  // nome "estilizado" (𝐆𝐚𝐛𝐫𝐢𝐞𝐥, 𝓖𝓪𝓫𝓻𝓲𝓮𝓵, Ｇａｂｒｉｅｌ, ɢᴀʙʀɪᴇʟ…) → "Gabriel"; tira emoji/enfeite
+  const SMALLCAPS = { 'ᴀ': 'a', 'ʙ': 'b', 'ᴄ': 'c', 'ᴅ': 'd', 'ᴇ': 'e', 'ꜰ': 'f', 'ɢ': 'g', 'ʜ': 'h', 'ɪ': 'i', 'ᴊ': 'j', 'ᴋ': 'k', 'ʟ': 'l', 'ᴍ': 'm', 'ɴ': 'n', 'ᴏ': 'o', 'ᴘ': 'p', 'ǫ': 'q', 'ʀ': 'r', 'ꜱ': 's', 'ᴛ': 't', 'ᴜ': 'u', 'ᴠ': 'v', 'ᴡ': 'w', 'ʏ': 'y', 'ᴢ': 'z' };
+  function cleanName(raw) {
+    let t = String(raw || '').normalize('NFKC');
+    t = t.replace(/[\u1D00-\u1D22\u0262\u029C\u026A\u029F\u0274\u0280\u028F\uA730\uA731\u01EB\u0299]/g, (c) => SMALLCAPS[c] || c);
+    t = t.replace(/[\u{1F1E6}-\u{1F1FF}]/gu, (c) => String.fromCharCode(c.codePointAt(0) - 0x1F1E6 + 65)); // 🇬🇦🇧 → GAB
+    t = t.replace(/[^\p{L}\p{M}\s'’-]/gu, ' ').replace(/\s+/g, ' ').trim();
+    if (!/\p{L}/u.test(t)) return '';
+    // TUDO MAIÚSCULO ou tudo minúsculo → Primeira Maiúscula
+    if (t === t.toUpperCase() || t === t.toLowerCase()) t = t.toLowerCase().replace(/(^|[\s'’-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
+    return t;
+  }
   function applyVars(text, ctx) {
     if (!text) return '';
     ctx = ctx || {};
-    const name = (ctx.name || '').trim();
+    // ctx.greet = nome do perfil do WhatsApp (ou o que você editou); sem ele, usa ctx.name
+    const name = ctx.greet !== undefined ? cleanName(ctx.greet) : String(ctx.name || '').trim();
     // {primeiro_nome}: só se parecer nome de gente ("1agosto28_172" ou "+55 11…" viram vazio → "eaiii, tudo bem?")
     const tok = name.split(/\s+/).find((w) => /[\p{L}\d]/u.test(w)) || '';
     let first = /[\d_@]/.test(tok) ? '' : tok.replace(/^[^\p{L}]+|[^\p{L}]+$/gu, '');
@@ -410,5 +424,5 @@ const ZF = (() => {
     return out;
   }
 
-  return { prefillCheckout, hasCheckout, parseBuyer, DEFAULT_JOURNEYS, journeys, journeyOf, stagePlan, allStages, coldStage, campRetryFailed, DEFAULT_SETTINGS, setVariations, dayKey, folders, MEDIA, mediaKey, splitItems, getMedia, withMedia, fullItems, KEYS, OBJ_KEYS, UNIT, UNIT_LABEL, fmtDelay, nextAllowed, isOptOut, uid, load, save, normalizeNumber, applyVars, matchTrigger, normalizeText, typeLabel, typeIcon, fmtDuration, escapeHtml, greeting };
+  return { cleanName, prefillCheckout, hasCheckout, parseBuyer, DEFAULT_JOURNEYS, journeys, journeyOf, stagePlan, allStages, coldStage, campRetryFailed, DEFAULT_SETTINGS, setVariations, dayKey, folders, MEDIA, mediaKey, splitItems, getMedia, withMedia, fullItems, KEYS, OBJ_KEYS, UNIT, UNIT_LABEL, fmtDelay, nextAllowed, isOptOut, uid, load, save, normalizeNumber, applyVars, matchTrigger, normalizeText, typeLabel, typeIcon, fmtDuration, escapeHtml, greeting };
 })();

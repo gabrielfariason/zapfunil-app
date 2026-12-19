@@ -68,9 +68,9 @@
 .zf-bar-logo { flex: none; width: 30px; height: 30px; border-radius: 9px; border: 1px solid rgba(242, 182, 50, .55); background: #1d1d1f; color: var(--zf-yel) !important; cursor: pointer; font-size: 15px; }
 .zf-bar-scroll { flex: 1; display: flex; align-items: center; gap: 6px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 6px 2px; }
 .zf-bar-scroll::-webkit-scrollbar { display: none; }
-.zf-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 30px; padding: 0 12px 0 9px; border-radius: 99px; border: 1px solid var(--zf-line); background: var(--zf-chipbg); box-shadow: 0 1px 2px rgba(0,0,0,.05); color: var(--zf-ink); cursor: pointer; font-size: 13px !important; font-weight: 500; white-space: nowrap; transition: background .12s, border-color .12s; }
-.zf-chip span:last-child { overflow: hidden; text-overflow: ellipsis; }
-.zf-chip:hover { border-color: var(--zf-acc-t); background: var(--zf-hover); }
+.zf-chip, .zf-namechip { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 220px; height: 30px; padding: 0 12px 0 9px; border-radius: 99px; border: 1px solid var(--zf-line); background: var(--zf-chipbg); box-shadow: 0 1px 2px rgba(0,0,0,.05); color: var(--zf-ink); cursor: pointer; font-size: 13px !important; font-weight: 500; white-space: nowrap; transition: background .12s, border-color .12s; }
+.zf-chip span:last-child, .zf-namechip span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.zf-chip:hover, .zf-namechip:hover { border-color: var(--zf-acc-t); background: var(--zf-hover); }
 .zf-chip:focus-visible { outline: 2px solid var(--zf-acc); outline-offset: 1px; }
 .zf-chip-funnel { border-color: rgba(242, 182, 50, .55); background: var(--zf-acc-soft); color: var(--zf-acc-t) !important; font-weight: 600; }
 .zf-chip-ic { font-size: 13px; }
@@ -196,3 +196,10 @@
 .zf-chip-next { border-color: rgba(37, 211, 102, .7) !important; background: rgba(37, 211, 102, .16) !important; color: #25d366 !important; font-weight: 700; margin-right: 6px; max-width: 300px; animation: zfNextIn .35s ease; }
 .zf-chip-next:hover { background: rgba(37, 211, 102, .26) !important; }
 @keyframes zfNextIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+/* nome usado nas mensagens (começo da barra) */
+.zf-namechip { max-width: 160px; margin-right: 6px; opacity: .85; }
+.zf-namechip:hover { opacity: 1; }
+.zf-name-pop { display: flex; flex-direction: column; gap: 8px; padding: 4px; min-width: 260px; }
+.zf-name-in { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--zf-line, #3a3f44); background: var(--zf-bg2); color: var(--zf-ink); font-size: 14px; outline: none; }
+.zf-name-in:focus { border-color: #25d366; }
+.zf-name-btns { display: flex; gap: 10px; align-items: center; justify-content: space-between; }

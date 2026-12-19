@@ -104,7 +104,7 @@
       if (k === 'items' || k === 'funnels' || k === 'remarketing') rerender = true;
       if (k === 'campaigns' && typeof renderCampBox === 'function') setTimeout(() => { try { renderCampBox(); } catch (e) {} }, 0);
       if ((k === 'items' || k === 'funnels') && typeof ensureBar === 'function') setTimeout(ensureBar, 0);
-      if ((k === 'leads' || k === 'history') && typeof updateNext === 'function') setTimeout(() => { nextSig = ''; updateNext(); }, 0);
+      if ((k === 'leads' || k === 'history') && typeof updateNext === 'function') setTimeout(() => { nextSig = ''; nameSig = ''; updateNext(); }, 0);
     }
     if (rerender) renderList();
   });
@@ -433,6 +433,7 @@
 
   async function execFunnel(chatId, funnel, ctx, source) {
     const isRmkt = /^remarketing/.test(source || '');
+    if (ctx && ctx.greet === undefined && !/@g\.us$/.test(chatId)) ctx.greet = (await greetName(chatId).catch(() => '')) || ZF.cleanName(ctx.nameHint || '');
     if (!isRmkt) rmktOnOtherFunnel(chatId, funnelKey(funnel)).catch(() => {});
     const run = { cancelled: false, label: funnel.name, step: 0, total: funnel.steps.length, name: ctx.name || chatId.replace(/@.*/, ''), msgN: 0 };
     // marcar todos (oculto) em grupo: em quais mensagens (1ª, última, todas ou números escolhidos)
@@ -1039,6 +1040,51 @@
 
   // ---------------------------------------------------------------- JORNADA / ETIQUETAS
   // leads: { chatId: { name, stages: { jornada(:etapa p/ multi): { stage, since } }, path: [{ s, t }], lastOut, lastIn, lastFunnel, updatedAt } }
+  // ---- nome usado em {nome}/{primeiro_nome}: o que você editou > nome do perfil do WhatsApp > nada
+  async function greetName(chatId) {
+    const L = (DB && DB.leads) || {};
+    const k = leadKeyOf(L, chatId);
+    if (k && typeof L[k].nameOverride === 'string') return L[k].nameOverride;
+    return ZF.cleanName(await call('profileName', chatId).catch(() => ''));
+  }
+  async function setNameOverride(chatId, name) {
+    await mutate('leads', (L) => {
+      const k = leadKeyOf(L, chatId) || chatId;
+      const l = Object.assign({ stages: {}, path: [] }, L[k] || {});
+      if (name === null) delete l.nameOverride;
+      else l.nameOverride = ZF.cleanName(name);
+      l.updatedAt = Date.now();
+      L[k] = l;
+      return L;
+    });
+  }
+  // chip "👤 Nome" na barra: mostra o nome que vai nas mensagens; clique para editar (vazio = sem nome; "auto" volta ao do WhatsApp)
+  async function editNamePop(chatId, cur, anchorEl) {
+    closePop();
+    const inp = el('input', { class: 'zf-name-in', type: 'text', value: cur || '', placeholder: 'sem nome', maxlength: '40' });
+    const save = async (v) => {
+      await setNameOverride(chatId, v);
+      closePop();
+      nameSig = '';
+      updateNext();
+      toast(v === null ? 'Nome volta a vir do WhatsApp' : v.trim() ? 'Nome: ' + ZF.cleanName(v) : 'Mensagens vão sem nome', 'ok');
+    };
+    inp.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') save(inp.value);
+      if (e.key === 'Escape') closePop();
+    };
+    openPop(anchorEl, el('div', { class: 'zf-name-pop' }, [
+      el('div', { class: 'zf-pop-head', text: '👤 Nome nas mensagens ({nome} / {primeiro_nome})' }),
+      inp,
+      el('div', { class: 'zf-name-btns' }, [
+        el('button', { class: 'zf-c-ok', onclick: () => save(inp.value) }, ['Salvar ↵']),
+        el('button', { class: 'zf-link', onclick: () => save(null) }, ['↺ usar o do WhatsApp'])
+      ])
+    ]));
+    setTimeout(() => { inp.focus(); inp.select(); }, 30);
+  }
+
   // ---- dados do comprador (checkout preenchido) — só nas conversas em que você mandou a mensagem "pedir dados"
   const leadKeyOf = (L, chatId) => (L[chatId] ? chatId : Object.keys(L).find((k) => numOf(k) === numOf(chatId)));
   async function noteAskData(chatId) {
@@ -1987,6 +2033,7 @@
     const footer = chatFooter();
     const rect = (footer || document.body).getBoundingClientRect();
     const btnOk = el('button', { class: 'zf-c-ok', onclick: go }, ['Enviar ↵']);
+    const greetNow = chat.isGroup ? '' : await greetName(chat.id).catch(() => '');
     // link do checkout que vai preenchido
     let prefillNote = null;
     const pItems = r.kind === 'item' ? [r.obj] : (r.obj.steps || []).map((st) => DB.items.find((x) => x.id === st.itemId)).filter(Boolean);
@@ -1998,7 +2045,7 @@
     confirmEl = el('div', { class: 'zf-confirm', role: 'dialog' }, [
       el('div', { class: 'zf-c-title' }, [entryIcon(r) + ' ', el('b', { text: r.obj.name })]),
       r.fromStep ? el('div', { class: 'zf-c-from', text: '▶ a partir da mensagem ' + (r.fromStep + 1) + ' (' + (r.obj.steps.length - r.fromStep) + ' de ' + r.obj.steps.length + ')' }) : null,
-      el('div', { class: 'zf-c-sub', text: 'para ' + (chat.name || chat.id.replace(/@.*/, '')) + (running.has(chat.id) ? ' · entra na fila' : '') }),
+      el('div', { class: 'zf-c-sub', text: 'para ' + (chat.name || chat.id.replace(/@.*/, '')) + (chat.isGroup ? '' : ' · nome nas mensagens: ' + (greetNow || 'sem nome')) + (running.has(chat.id) ? ' · entra na fila' : '') }),
       prefillNote,
       el('div', { class: 'zf-c-btns' }, [el('button', { class: 'zf-c-no', onclick: closeConfirm }, ['Cancelar']), btnOk])
     ]);
@@ -2097,6 +2144,7 @@
       } }, [t]))));
     } }, [barFilter === 'all' ? '☰' : (BAR_FILTERS.find((x) => x[0] === barFilter) || ['', '☰'])[1].split(' ')[0]]);
     bar.appendChild(menuBtn);
+    bar.appendChild(el('span', { class: 'zf-bar-next', id: 'zf-bar-name' }));
     bar.appendChild(el('span', { class: 'zf-bar-next', id: 'zf-bar-next' }));
     bar.appendChild(scroller);
     bar.appendChild(el('button', { class: 'zf-bar-hide', title: 'Esconder barra (reabre pelo ⚡ no canto)', onclick: () => {
@@ -2120,11 +2168,12 @@
     if (cur) cur.remove();
     barSig = sig;
     anchorEl.after(buildBar());
-    nextSig = '';
+    nextSig = ''; nameSig = '';
     updateNext();
   }
   // chip "⏭️ Próximo" no começo da barra, conforme a conversa aberta
   let nextSig = '';
+  let nameSig = '';
   let nextBusy = false;
   async function updateNext() {
     const slot = document.getElementById('zf-bar-next');
@@ -2132,6 +2181,23 @@
     nextBusy = true;
     try {
       const chat = await call('activeChat').catch(() => null);
+      // nome
+      const nslot = document.getElementById('zf-bar-name');
+      if (nslot) {
+        const gn = chat && !chat.isGroup ? await greetName(chat.id).catch(() => '') : null;
+        const ns = (chat ? chat.id : '') + '|' + gn;
+        if (ns !== nameSig || !nslot.firstChild) {
+          nameSig = ns;
+          nslot.innerHTML = '';
+          if (chat && !chat.isGroup) {
+            const b = el('button', { class: 'zf-namechip', title: 'Nome usado em {nome}/{primeiro_nome} — clique para editar', onclick: () => editNamePop(chat.id, gn, b) }, [
+              el('span', { class: 'zf-chip-ic', text: '👤' }),
+              el('span', { text: gn || 'sem nome' })
+            ]);
+            nslot.appendChild(b);
+          }
+        }
+      }
       const nx = chat && !chat.isGroup ? nextFunnelFor(chat.id) : null;
       const sig = (chat ? chat.id : '') + '|' + (nx ? nx.kind + nx.id + nx.name : '');
       if (sig === nextSig && slot.isConnected) return;
@@ -2570,7 +2636,7 @@
     const recent = !!p.renewal || log.some((x) => x.phone === p.phone && x.kind === kind && x.ok && x.note && !/sem regra|desligadas/.test(x.note));
     const c = await resolveTarget(p.phone);
     const name = p.name || c.name || '';
-    const ctx = { name, number: c.id };
+    const ctx = { name, number: c.id, nameHint: p.name || '' }; // nome que a pessoa pôs na compra (se o perfil do WhatsApp não tiver)
     const steps = [];
     const errs = [];
     // 1) etiqueta de aluno (tira as de venda) + para o remarketing de venda
